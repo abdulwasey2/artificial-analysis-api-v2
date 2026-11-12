@@ -13,7 +13,7 @@ import urllib.request
 import urllib.error
 import os
 
-PORT = 8000
+PORT = 8001
 UPSTREAM = "https://artificialanalysis.ai"
 STATIC_DIR = os.path.dirname(os.path.abspath(__file__))
 
