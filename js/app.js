@@ -57,7 +57,8 @@
         apiKey: '',
         activeCategory: 'language',
         activeTab: 'models',
-        cache: {},
+        viewData: null,   // sirf current view ka fresh response (cache nahi)
+        requestSeq: 0,    // purane in-flight responses ignore karne ke liye
         languagePage: 1,
         sortBy: 'default'
     };
@@ -76,8 +77,12 @@
 
     // ===== API Layer =====
     function apiFetch(endpoint) {
-        var url = AA_CONFIG.BASE_URL + endpoint;
+        // Unique URL + no-store => browser/proxy cache kabhi use nahi hoga
+        var sep = endpoint.indexOf('?') === -1 ? '?' : '&';
+        var url = AA_CONFIG.BASE_URL + endpoint + sep + '_aa_ts=' +
+            Date.now() + '-' + Math.random().toString(36).slice(2, 8);
         return fetch(url, {
+            cache: 'no-store',
             headers: { 'x-api-key': state.apiKey }
         }).then(function (res) {
             if (res.status === 401) throw new Error('Invalid API key. Please check and try again.');
@@ -98,16 +103,17 @@
         }
         if (!key) return;
         state.apiKey = key;
-        try { localStorage.setItem('aa_api_key', key); } catch (e) {}
+        try { localStorage.setItem('aa_api_key', key); } catch (e) { }
         updateStatus(true);
-        state.cache = {};
+        state.viewData = null;
+        state.requestSeq++;   // purani request ka response discard ho jayega
         state.languagePage = 1;
         loadData();
     }
 
     function loadSavedKey() {
         var saved = null;
-        try { saved = localStorage.getItem('aa_api_key'); } catch (e) {}
+        try { saved = localStorage.getItem('aa_api_key'); } catch (e) { }
         if (saved) {
             state.apiKey = saved;
             return true;
@@ -161,7 +167,7 @@
         if (!CATEGORIES[catId]) return;
         state.activeCategory = catId;
         state.activeTab = CATEGORIES[catId].tabs[0].id;
-        document.documentElement.style.setProperty('--active-cat', CATEGORIES[catId].color);
+        updateActiveCatColor();
         renderCategoryNav();
         renderSubNav();
         if (state.apiKey) loadData();
@@ -182,18 +188,19 @@
         }
         if (!tab) return;
 
-        var cacheKey = state.activeCategory + ':' + state.activeTab;
-        if (state.cache[cacheKey]) {
-            renderContent(state.cache[cacheKey], tab.type, tab.endpoint);
-            return;
-        }
+        // Koi cache lookup nahi — har baar nayi API call
+        state.languagePage = 1;
+        state.viewData = null;
+        var seq = ++state.requestSeq;
 
         showLoading();
 
         apiFetch(tab.endpoint).then(function (data) {
-            state.cache[cacheKey] = data;
+            if (seq !== state.requestSeq) return;   // view badal chuka, response purana hai
+            state.viewData = data;                  // sirf abhi ka fetched data
             renderContent(data, tab.type, tab.endpoint);
         }).catch(function (err) {
+            if (seq !== state.requestSeq) return;
             showError(err.message);
         });
     }
@@ -279,7 +286,7 @@
 
     function initTheme() {
         var saved = null;
-        try { saved = localStorage.getItem('aa_theme'); } catch (e) {}
+        try { saved = localStorage.getItem('aa_theme'); } catch (e) { }
         if (saved === 'light') {
             document.body.setAttribute('data-theme', 'light');
         }
@@ -290,10 +297,10 @@
         var isLight = document.body.getAttribute('data-theme') === 'light';
         if (isLight) {
             document.body.removeAttribute('data-theme');
-            try { localStorage.setItem('aa_theme', 'dark'); } catch (e) {}
+            try { localStorage.setItem('aa_theme', 'dark'); } catch (e) { }
         } else {
             document.body.setAttribute('data-theme', 'light');
-            try { localStorage.setItem('aa_theme', 'light'); } catch (e) {}
+            try { localStorage.setItem('aa_theme', 'light'); } catch (e) { }
         }
         updateThemeIcon();
         updateActiveCatColor();
@@ -318,21 +325,21 @@
         if (state.sortBy === 'default') return models.slice();
         var sorted = models.slice();
         if (state.sortBy === 'name-asc') {
-            sorted.sort(function(a, b) { return (a.name || '').localeCompare(b.name || ''); });
+            sorted.sort(function (a, b) { return (a.name || '').localeCompare(b.name || ''); });
         } else if (state.sortBy === 'name-desc') {
-            sorted.sort(function(a, b) { return (b.name || '').localeCompare(a.name || ''); });
+            sorted.sort(function (a, b) { return (b.name || '').localeCompare(a.name || ''); });
         } else if (state.sortBy === 'newest') {
-            sorted.sort(function(a, b) { return (b.release_date || '').localeCompare(a.release_date || ''); });
+            sorted.sort(function (a, b) { return (b.release_date || '').localeCompare(a.release_date || ''); });
         } else if (state.sortBy === 'oldest') {
-            sorted.sort(function(a, b) { return (a.release_date || '').localeCompare(b.release_date || ''); });
+            sorted.sort(function (a, b) { return (a.release_date || '').localeCompare(b.release_date || ''); });
         } else if (state.sortBy === 'score-desc') {
-            sorted.sort(function(a, b) {
+            sorted.sort(function (a, b) {
                 var sa = type === 'arena' ? (a.elo || 0) : ((a.evaluations || {}).artificial_analysis_intelligence_index || 0);
                 var sb = type === 'arena' ? (b.elo || 0) : ((b.evaluations || {}).artificial_analysis_intelligence_index || 0);
                 return sb - sa;
             });
         } else if (state.sortBy === 'score-asc') {
-            sorted.sort(function(a, b) {
+            sorted.sort(function (a, b) {
                 var sa = type === 'arena' ? (a.elo || 0) : ((a.evaluations || {}).artificial_analysis_intelligence_index || 0);
                 var sb = type === 'arena' ? (b.elo || 0) : ((b.evaluations || {}).artificial_analysis_intelligence_index || 0);
                 return sa - sb;
@@ -361,16 +368,7 @@
         if (!sel) return;
         sel.addEventListener('change', function () {
             state.sortBy = this.value;
-            var cat = CATEGORIES[state.activeCategory];
-            var tab = null;
-            for (var i = 0; i < cat.tabs.length; i++) {
-                if (cat.tabs[i].id === state.activeTab) { tab = cat.tabs[i]; break; }
-            }
-            if (!tab) return;
-            var cacheKey = state.activeCategory + ':' + state.activeTab;
-            if (state.cache[cacheKey]) {
-                renderContent(state.cache[cacheKey], tab.type, tab.endpoint);
-            }
+            loadData();   // sort badalne par bhi server se taaza data
         });
     }
 
@@ -471,16 +469,21 @@
         if (loadBtn) {
             loadBtn.addEventListener('click', function () {
                 loadBtn.textContent = 'Loading...';
-                state.languagePage++;
-                apiFetch('/language/models/free?page=' + state.languagePage).then(function (more) {
-                    var ck = 'language:models';
-                    if (state.cache[ck]) {
-                        state.cache[ck].data = state.cache[ck].data.concat(more.data || []);
-                        state.cache[ck].pagination = more.pagination || {};
-                    }
-                    renderLanguageModels(state.cache[ck], endpoint);
+                loadBtn.disabled = true;
+                var nextPage = state.languagePage + 1;
+                var seq = state.requestSeq;
+                apiFetch('/language/models/free?page=' + nextPage).then(function (more) {
+                    if (seq !== state.requestSeq) return;   // tab/category change ho chuka
+                    state.languagePage = nextPage;
+                    var base = state.viewData || { data: [] };
+                    base.data = (base.data || []).concat(more.data || []);
+                    base.pagination = more.pagination || {};
+                    state.viewData = base;
+                    renderLanguageModels(base, endpoint);
                 }).catch(function (err) {
+                    if (seq !== state.requestSeq) return;
                     loadBtn.textContent = 'Load More Models';
+                    loadBtn.disabled = false;
                     showError(err.message);
                 });
             });
@@ -623,8 +626,14 @@
         initTheme();
         renderCategoryNav();
         renderSubNav();
-        document.documentElement.style.setProperty('--active-cat', CATEGORIES[state.activeCategory].color);
+        updateActiveCatColor();
         bindEvents();
+
+
+        // bfcache se page restore ho to bhi nayi API call (purana rendered data nahi)
+        window.addEventListener('pageshow', function (e) {
+            if (e.persisted && state.apiKey) loadData();
+        });
 
         if (loadSavedKey()) {
             updateStatus(true);

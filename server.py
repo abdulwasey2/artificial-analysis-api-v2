@@ -11,6 +11,7 @@ import json
 import ssl
 import urllib.request
 import urllib.error
+import urllib.parse
 import os
 
 PORT = 8001
@@ -23,6 +24,22 @@ class CORSProxyHandler(http.server.SimpleHTTPRequestHandler):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=STATIC_DIR, **kwargs)
+    
+
+    def end_headers(self):
+        """Browser/HTTP cache ko kabhi bhi data store karne na dein."""
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+        self.send_header("Pragma", "no-cache")
+        self.send_header("Expires", "0")
+        super().end_headers()
+
+    def send_head(self):
+        """304 ki jagah hamesha poora fresh response bhejein."""
+        for h in ("If-Modified-Since", "If-None-Match"):
+            if h in self.headers:
+                del self.headers[h]
+        return super().send_head()
+
 
     def do_OPTIONS(self):
         """Handle preflight CORS requests."""
@@ -44,7 +61,14 @@ class CORSProxyHandler(http.server.SimpleHTTPRequestHandler):
 
     def _proxy_request(self, method):
         """Forward request to upstream API and return response with CORS."""
-        upstream_url = UPSTREAM + self.path
+        # _aa_ts sirf browser cache todne ke liye hai, upstream ko na bhejein
+        parsed = urllib.parse.urlsplit(self.path)
+        query = [(k, v) for k, v in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+                 if k != "_aa_ts"]
+        clean_path = urllib.parse.urlunsplit(
+            ("", "", parsed.path, urllib.parse.urlencode(query), "")
+        )
+        upstream_url = UPSTREAM + clean_path
 
         # Gather request headers to forward
         headers = {}
